@@ -1,0 +1,184 @@
+{
+  "name": "rotation-chess-server",
+  "version": "1.0.0",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "socket.io": "^4.6.1",
+    "cors": "^2.8.5"
+  }
+}
+const express = require('express');
+const http = require('http');
+const socketIo = require('socket.io');
+const cors = require('cors');
+
+const app = express();
+app.use(cors());
+
+const server = http.createServer(app);
+const io = socketIo(server, {
+  cors: {
+    origin: "*",
+    methods: ["GET", "POST"]
+  }
+});
+
+const games = {};
+
+function generateGameCode() {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
+io.on('connection', (socket) => {
+  console.log('Player connected:', socket.id);
+
+  socket.on('createGame', ({ playerName }) => {
+    const code = generateGameCode();
+    games[code] = {
+      players: [{ id: socket.id, name: playerName, number: 0 }],
+      board: initializeBoard(),
+      currentTurn: 'white',
+      rotationTimer: 60,
+      playerTimers: [240, 240, 240],
+      currentRotation: 0,
+      gameOver: null,
+      isTransitioning: false
+    };
+    
+    socket.join(code);
+    socket.emit('gameCreated', { 
+      code, 
+      playerNumber: 0,
+      gameState: games[code]
+    });
+    
+    io.to(code).emit('playersUpdate', {
+      players: games[code].players.map(p => ({ name: p.name, number: p.number }))
+    });
+  });
+
+  socket.on('joinGame', ({ code, playerName }) => {
+    const game = games[code];
+    
+    if (!game) {
+      socket.emit('error', { message: 'Game not found' });
+      return;
+    }
+    
+    if (game.players.length >= 3) {
+      socket.emit('error', { message: 'Game is full' });
+      return;
+    }
+    
+    const playerNumber = game.players.length;
+    game.players.push({ id: socket.id, name: playerName, number: playerNumber });
+    
+    socket.join(code);
+    socket.emit('gameJoined', { 
+      code,
+      playerNumber,
+      gameState: game
+    });
+    
+    io.to(code).emit('playersUpdate', {
+      players: game.players.map(p => ({ name: p.name, number: p.number }))
+    });
+    
+    if (game.players.length === 3) {
+      io.to(code).emit('gameStart');
+    }
+  });
+
+  socket.on('makeMove', ({ code, move }) => {
+    const game = games[code];
+    if (!game) return;
+    
+    game.board = move.board;
+    game.currentTurn = move.currentTurn;
+    
+    if (move.gameOver) {
+      game.gameOver = move.gameOver;
+    }
+    
+    io.to(code).emit('gameUpdate', { gameState: game });
+  });
+
+  socket.on('rotationUpdate', ({ code, rotation, timer, isTransitioning }) => {
+    const game = games[code];
+    if (!game) return;
+    
+    game.currentRotation = rotation;
+    game.rotationTimer = timer;
+    game.isTransitioning = isTransitioning;
+    
+    io.to(code).emit('gameUpdate', { gameState: game });
+  });
+
+  socket.on('timerUpdate', ({ code, playerTimers }) => {
+    const game = games[code];
+    if (!game) return;
+    
+    game.playerTimers = playerTimers;
+    io.to(code).emit('gameUpdate', { gameState: game });
+  });
+
+  socket.on('skipRotation', ({ code }) => {
+    const game = games[code];
+    if (!game) return;
+    
+    io.to(code).emit('rotationSkipped');
+  });
+
+  socket.on('disconnect', () => {
+    console.log('Player disconnected:', socket.id);
+    
+    for (const code in games) {
+      const game = games[code];
+      const playerIndex = game.players.findIndex(p => p.id === socket.id);
+      
+      if (playerIndex !== -1) {
+        game.players.splice(playerIndex, 1);
+        
+        if (game.players.length === 0) {
+          delete games[code];
+        } else {
+          io.to(code).emit('playerLeft', { 
+            players: game.players.map(p => ({ name: p.name, number: p.number }))
+          });
+        }
+        break;
+      }
+    }
+  });
+});
+
+function initializeBoard() {
+  const board = Array(8).fill(null).map(() => Array(8).fill(null));
+  
+  for (let i = 0; i < 8; i++) {
+    board[1][i] = { type: 'pawn', color: 'black' };
+    board[6][i] = { type: 'pawn', color: 'white' };
+  }
+  
+  board[0][0] = board[0][7] = { type: 'rook', color: 'black' };
+  board[7][0] = board[7][7] = { type: 'rook', color: 'white' };
+  board[0][1] = board[0][6] = { type: 'knight', color: 'black' };
+  board[7][1] = board[7][6] = { type: 'knight', color: 'white' };
+  board[0][2] = board[0][5] = { type: 'bishop', color: 'black' };
+  board[7][2] = board[7][5] = { type: 'bishop', color: 'white' };
+  board[0][3] = { type: 'queen', color: 'black' };
+  board[7][3] = { type: 'queen', color: 'white' };
+  board[0][4] = { type: 'king', color: 'black' };
+  board[7][4] = { type: 'king', color: 'white' };
+  
+  return board;
+}
+
+const PORT = process.env.PORT || 3001;
+server.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
